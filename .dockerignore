@@ -1,0 +1,13 @@
+# Keep the build context minimal: only pom/mvnw/src are COPY'd, but a small context
+# uploads faster and can't leak anything unexpected into layers.
+target/
+.git/
+.claude/
+.idea/
+.vscode/
+ops/
+loadtest/
+docs/
+*.md
+docker-compose.yml
+Dockerfile

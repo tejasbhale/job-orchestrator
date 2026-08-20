@@ -1,0 +1,62 @@
+spring:
+  application:
+    name: job-orchestrator
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
+server:
+  port: ${SERVER_PORT:8080}
+
+orchestrator:
+  worker:
+    # Master switch: set false for API-only instances (e.g. a submission tier with no workers).
+    enabled: ${WORKER_ENABLED:true}
+    # Concurrent worker threads in this process. Scale out further by running more processes.
+    count: ${WORKER_COUNT:2}
+    # How long each BLPOP blocks; also the worst-case shutdown latency for an idle worker.
+    pop-timeout: 2s
+    # Presentation only: shifts this instance's "Chef N" display names so multiple worker
+    # containers show distinct chefs on the Order Up! board.
+    chef-offset: ${CHEF_OFFSET:0}
+  downstream:
+    # Where bare service names (targetService not a URL) get dispatched.
+    default-url: ${DOWNSTREAM_DEFAULT_URL:http://localhost:8080/mock/downstream}
+  rate-limit:
+    # Bucket applied to any targetService without an explicit entry under `services`.
+    # Deliberately generous defaults: rate limiting is opt-in pressure, not a surprise.
+    default-limit:
+      capacity: ${RATE_LIMIT_CAPACITY:100}
+      refill-per-sec: ${RATE_LIMIT_REFILL_PER_SEC:100}
+    # Per-service overrides, keyed by targetService exactly as submitted, e.g.:
+    #   services:
+    #     email-svc:
+    #       capacity: 5
+    #       refill-per-sec: 2
+    services: {}
+    # How long a rate-limited job is deferred before re-queueing. A deferral is congestion
+    # handling, not a failure: it does not consume an attempt.
+    retry-delay: ${RATE_LIMIT_RETRY_DELAY:250ms}
+  retry:
+    # Total attempts (including the first) before a job is dead-lettered.
+    max-attempts: ${RETRY_MAX_ATTEMPTS:4}
+    # Backoff after failure n is base-delay * 2^(n-1), capped at max-delay.
+    # Defaults: 500ms, 1s, 2s ... capped at 30s.
+    base-delay: ${RETRY_BASE_DELAY:500ms}
+    max-delay: ${RETRY_MAX_DELAY:30s}
+    # How often due retries are promoted back onto the main queue.
+    poll-interval: ${RETRY_POLL_INTERVAL:500ms}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # Expose health + Prometheus scrape endpoint (wired into Grafana in a later phase).
+        include: health,info,prometheus
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    tags:
+      application: ${spring.application.name}

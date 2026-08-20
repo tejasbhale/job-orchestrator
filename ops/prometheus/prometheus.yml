@@ -1,0 +1,25 @@
+# Prometheus scrape config for the job-orchestrator stack.
+#
+# Primary targets are the compose services (api, workers, mock) by service name. The extra
+# "host-app" job covers the dev flow where the app runs on the host via ./mvnw spring-boot:run
+# — it simply shows as down when unused.
+global:
+  scrape_interval: 5s   # tight interval so the starter dashboard feels live during demos
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: job-orchestrator
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["api:8080"]
+        labels: { role: api }
+      - targets: ["worker-1:8080", "worker-2:8080"]
+        labels: { role: worker }
+      - targets: ["mock:8080"]
+        labels: { role: mock }
+
+  - job_name: host-app
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8080"]
+        labels: { role: host-dev }

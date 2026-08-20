@@ -1,0 +1,133 @@
+# The full job-orchestrator stack: API tier, 2 worker instances, mock downstream, Redis,
+# Prometheus, Grafana. One `docker compose up -d --build` runs the whole system — identical
+# on a laptop and on the OCI A1 instance (both arm64; see Dockerfile).
+#
+# Exposure policy (mirrors the OCI security list):
+#   - api :8080 and grafana :3000 are public.
+#   - prometheus :9090 binds to 127.0.0.1 only (reach it over SSH tunnel on the VM).
+#   - redis has NO ports at all: it exists only on the compose-internal network.
+#     Workers/api reach it by service name; nothing outside the Docker network can.
+#
+# All app containers are the SAME image with different env — roles are configuration.
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: job-orchestrator-redis
+    # Deliberately no `ports:` — internal-only by construction.
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  api:
+    build: .
+    image: job-orchestrator:local
+    container_name: job-orchestrator-api
+    environment:
+      - REDIS_HOST=redis
+      - WORKER_ENABLED=false             # API-only tier: accepts + reads jobs, never dispatches
+      - DOWNSTREAM_DEFAULT_URL=http://mock:8080/mock/downstream
+      - RATE_LIMIT_CAPACITY=${RATE_LIMIT_CAPACITY:-100}
+      - RATE_LIMIT_REFILL_PER_SEC=${RATE_LIMIT_REFILL_PER_SEC:-100}
+    ports:
+      - "8080:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  worker-1:
+    build: .
+    image: job-orchestrator:local
+    container_name: job-orchestrator-worker-1
+    environment:
+      - REDIS_HOST=redis
+      - WORKER_ENABLED=true
+      - WORKER_COUNT=2                   # 2 threads per instance x 2 instances = 4 dispatchers
+      - CHEF_OFFSET=0                    # this instance's chefs: Chef 1, Chef 2
+      - DOWNSTREAM_DEFAULT_URL=http://mock:8080/mock/downstream
+      - RATE_LIMIT_CAPACITY=${RATE_LIMIT_CAPACITY:-100}
+      - RATE_LIMIT_REFILL_PER_SEC=${RATE_LIMIT_REFILL_PER_SEC:-100}
+    ports:
+      - "127.0.0.1:8081:8080"            # localhost-only: worker metrics for the k6 report
+    depends_on:
+      redis:
+        condition: service_healthy
+      mock:
+        condition: service_started
+
+  worker-2:
+    build: .
+    image: job-orchestrator:local
+    container_name: job-orchestrator-worker-2
+    environment:
+      - REDIS_HOST=redis
+      - WORKER_ENABLED=true
+      - WORKER_COUNT=2
+      - CHEF_OFFSET=2                    # this instance's chefs: Chef 3, Chef 4
+      - DOWNSTREAM_DEFAULT_URL=http://mock:8080/mock/downstream
+      - RATE_LIMIT_CAPACITY=${RATE_LIMIT_CAPACITY:-100}
+      - RATE_LIMIT_REFILL_PER_SEC=${RATE_LIMIT_REFILL_PER_SEC:-100}
+    ports:
+      - "127.0.0.1:8082:8080"            # localhost-only: worker metrics for the k6 report
+    depends_on:
+      redis:
+        condition: service_healthy
+      mock:
+        condition: service_started
+
+  mock:
+    build: .
+    image: job-orchestrator:local
+    container_name: job-orchestrator-mock
+    environment:
+      - REDIS_HOST=redis
+      - WORKER_ENABLED=false             # serves /mock/downstream only; internal to the network
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: job-orchestrator-prometheus
+    ports:
+      - "127.0.0.1:9090:9090"            # localhost-only; SSH-tunnel to see it on the VM
+    volumes:
+      - ./ops/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    extra_hosts:
+      # Lets Prometheus also scrape an app run on the host with ./mvnw spring-boot:run
+      # (the "host-app" scrape job). Built into Docker Desktop; this adds it on Linux/Colima.
+      - "host.docker.internal:host-gateway"
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: job-orchestrator-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      # Anonymous-on is for local demos. On the VM, create a .env with GRAFANA_ANONYMOUS=false
+      # and a real GRAFANA_ADMIN_PASSWORD before `docker compose up` (see docs/DEPLOY_OCI.md).
+      - GF_AUTH_ANONYMOUS_ENABLED=${GRAFANA_ANONYMOUS:-true}
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
+volumes:
+  redis-data:
+  prometheus-data:
+  grafana-data:

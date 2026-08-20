@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Order Up! — kitchen board</title>
+<style>
+  :root {
+    --bg: #14171c; --panel: #1d2129; --card: #262b35; --line: #333a47;
+    --text: #e8e6e0; --dim: #9aa3b2;
+    --queued: #8a93a5; --cooking: #e8a33d; --remaking: #d97742; --done: #57b26a; --sentback: #cf5d5d;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; padding: 16px; }
+  header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin-bottom: 10px; }
+  h1 { font-size: 22px; }
+  h1 .sub { color: var(--dim); font-size: 13px; font-weight: normal; margin-left: 8px; }
+  .buttons { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  button { background: #2e3542; color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+           padding: 7px 12px; cursor: pointer; font-size: 13px; }
+  button:hover { background: #3a4252; }
+  button.primary { background: #3d6b45; border-color: #4d8757; }
+  button.primary:hover { background: #4a7f53; }
+
+  .banner { display: none; border-radius: 10px; padding: 10px 14px; margin: 6px 0; font-weight: 600; }
+  .banner.paused { background: #4a2226; border: 1px solid #7c3a40; color: #ffb4b4; }
+  .banner.capacity { background: #4a3a1d; border: 1px solid #7c6430; color: #ffd98a; }
+  .banner.show { display: block; }
+
+  .board { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 10px; }
+  .col { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px; min-height: 320px; }
+  .col h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; display: flex; justify-content: space-between; padding: 2px 4px 8px; }
+  .col h2 .count { color: var(--dim); }
+  .col[data-col="Queued"]   h2 { color: var(--queued); }
+  .col[data-col="Cooking"]  h2 { color: var(--cooking); }
+  .col[data-col="Remaking"] h2 { color: var(--remaking); }
+  .col[data-col="Done"]     h2 { color: var(--done); }
+  .col[data-col="Sent Back to Kitchen"] h2 { color: var(--sentback); }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--queued);
+          border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; }
+  .card.cooking  { border-left-color: var(--cooking); }
+  .card.remaking { border-left-color: var(--remaking); }
+  .card.done     { border-left-color: var(--done); opacity: .85; }
+  .card.sentback { border-left-color: var(--sentback); }
+  .card .row1 { display: flex; justify-content: space-between; gap: 6px; }
+  .card .dish { font-weight: 650; }
+  .card .timer { color: var(--dim); font-variant-numeric: tabular-nums; }
+  .card .row2 { display: flex; justify-content: space-between; align-items: center; margin-top: 5px; gap: 6px; }
+  .card .oid { color: var(--dim); font-size: 11px; font-family: ui-monospace, monospace; }
+  .card .attempts { color: var(--dim); font-size: 12px; }
+  .chef { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 999px; padding: 2px 8px;
+          color: #10130f; background: #888; }
+  .card.cooking .chef { box-shadow: 0 0 0 2px rgba(232,163,61,.55); }  /* claimed: highlight the chef */
+  .held { display: inline-block; font-size: 11px; color: #ffd98a; border: 1px solid #7c6430; border-radius: 999px; padding: 1px 7px; margin-top: 5px; }
+  .reason { color: #ff9d9d; font-size: 11px; margin-top: 5px; word-break: break-word; }
+  footer { color: var(--dim); font-size: 12px; margin-top: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🍳 Order Up!<span class="sub">kitchen board for job-orchestrator — same engine, friendlier apron</span></h1>
+  <div class="buttons">
+    <button class="primary" onclick="demo('normal')">Place order</button>
+    <button onclick="demo('slow')">Slow order (4s cook)</button>
+    <button onclick="demo('problem')">Problem order</button>
+    <button onclick="burst(15)">Dinner rush ×15</button>
+  </div>
+</header>
+
+<div id="paused" class="banner paused">⏸ Kitchen paused — the order rail (Redis) is unreachable. Chefs hold position and resume automatically when it's back <span style="font-weight:400">(the engine fails closed: nothing is guessed, nothing is lost)</span>.</div>
+<div id="capacity" class="banner capacity">🔥 Kitchen's at capacity — <span id="heldCount"></span> order(s) waiting for a free burner (rate limiter holding dispatches; no attempt consumed).</div>
+
+<div class="board" id="board"></div>
+
+<footer>
+  Polls <code>/orders</code> every 1.5s · chef badge glows while an order is being cooked — watch: no order ever shows two chefs, and a card's chef never changes mid-cook (BLPOP delivers each order to exactly one chef) ·
+  demo ideas: <em>docker stop job-orchestrator-redis</em> mid-rush, then <em>docker start</em> it · technical API stays at <code>/jobs</code>
+</footer>
+
+<script>
+const COLUMNS = ["Queued", "Cooking", "Remaking", "Done", "Sent Back to Kitchen"];
+const chefColors = {};
+let orders = [];
+
+function chefColor(name) {
+  if (!name) return "#888";
+  if (!chefColors[name]) {
+    let h = 0;
+    for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    chefColors[name] = `hsl(${h % 360} 70% 62%)`;
+  }
+  return chefColors[name];
+}
+
+function elapsed(createdAt) {
+  const s = Math.max(0, Math.floor((Date.now() - new Date(createdAt).getTime()) / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function cardClass(status) {
+  return { "Cooking": "cooking", "Remaking": "remaking", "Done": "done", "Sent Back to Kitchen": "sentback" }[status] || "";
+}
+
+function render() {
+  const board = document.getElementById("board");
+  board.innerHTML = "";
+  for (const col of COLUMNS) {
+    const items = orders.filter(o => o.status === col);
+    const shown = (col === "Done" || col === "Sent Back to Kitchen") ? items.slice(0, 25) : items;
+    const div = document.createElement("div");
+    div.className = "col";
+    div.dataset.col = col;
+    div.innerHTML = `<h2><span>${col}</span><span class="count">${items.length}</span></h2>` +
+      shown.map(o => `
+        <div class="card ${cardClass(o.status)}">
+          <div class="row1"><span class="dish">${o.dish || "order"}</span><span class="timer" data-created="${o.createdAt}">${elapsed(o.createdAt)}</span></div>
+          <div class="row2">
+            <span class="oid">#${o.orderId.slice(0, 8)}</span>
+            ${o.chef ? `<span class="chef" style="background:${chefColor(o.chef)}">${o.chef}</span>` : `<span class="attempts">unclaimed</span>`}
+          </div>
+          <div class="row2"><span class="attempts">attempt ${o.attempts}</span></div>
+          ${o.heldAtCapacity ? `<span class="held">🔥 waiting: kitchen at capacity</span>` : ""}
+          ${o.status === "Sent Back to Kitchen" && o.sentBackReason ? `<div class="reason">${o.sentBackReason}</div>` : ""}
+        </div>`).join("");
+    board.appendChild(div);
+  }
+  const held = orders.filter(o => o.heldAtCapacity).length;
+  document.getElementById("capacity").classList.toggle("show", held > 0);
+  document.getElementById("heldCount").textContent = held;
+}
+
+async function poll() {
+  try {
+    const res = await fetch("/orders");
+    if (!res.ok) throw new Error(res.status);
+    orders = await res.json();
+    document.getElementById("paused").classList.remove("show");
+    render();
+  } catch (e) {
+    // Listing needs the order rail; if it's gone, the kitchen is paused.
+    document.getElementById("paused").classList.add("show");
+  }
+}
+
+async function demo(flavor) {
+  try {
+    await fetch("/orders/demo", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ flavor }) });
+    poll();
+  } catch (e) { /* paused banner will show via poll */ }
+}
+
+async function burst(n) {
+  for (let i = 0; i < n; i++) demo("normal");
+}
+
+// live tick for the per-card timers between polls
+setInterval(() => {
+  document.querySelectorAll(".timer").forEach(t => { t.textContent = elapsed(t.dataset.created); });
+}, 1000);
+
+poll();
+setInterval(poll, 1500);
+</script>
+</body>
+</html>

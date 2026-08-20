@@ -1,0 +1,30 @@
+# Maven
+target/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.project
+.classpath
+
+# OS
+.DS_Store
+
+# Logs
+*.log
+
+# Redis dump written when redis-server is launched from this directory
+dump.rdb
+
+# Local env / secrets (never committed; see docs/DEPLOY_OCI.md for the VM's .env)
+.env
+.env.*
+
+# Personal Claude Code tooling — general-purpose skills, not part of this project
+.claude/skills/bug-hunter/
+.claude/skills/build-planner/
+.claude/skills/honest-advisor/
+.claude/skills/project-setup/
+.claude/skills/security-sweep/

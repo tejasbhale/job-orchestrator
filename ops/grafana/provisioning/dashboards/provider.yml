@@ -1,0 +1,12 @@
+# Loads every dashboard JSON found under /var/lib/grafana/dashboards (mounted from
+# ops/grafana/dashboards) at startup.
+apiVersion: 1
+
+providers:
+  - name: job-orchestrator
+    folder: ""
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
